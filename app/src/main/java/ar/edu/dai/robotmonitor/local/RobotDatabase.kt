@@ -10,9 +10,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
-// Infraestructura disponible, todavía no integrada en la aplicación inicial.
 @Entity(tableName = "robots")
 data class RobotEntity(
     @PrimaryKey val id: String,
@@ -31,11 +31,36 @@ interface RobotDao {
     @Query("DELETE FROM robots")
     suspend fun eliminarTodos()
 
+    // ABORT a propósito: un ID repetido en la respuesta hace fallar el lote entero y la
+    // transacción vuelve atrás, sin dejar la flota a medias.
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertarTodos(robots: List<RobotEntity>)
+
+    // null = nunca hubo una consulta exitosa (distingue carga inicial de flota vacía confirmada).
+    @Query("SELECT lastSuccessAt FROM sync_state WHERE id = 0")
+    fun observarUltimaSync(): Flow<Long?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun guardarSync(sync: SyncStateEntity)
+
+    // Reemplazo atómico: se ve la flota vieja o la nueva completa, nunca un estado intermedio.
+    @Transaction
+    suspend fun reemplazarFlota(robots: List<RobotEntity>, sincronizadoEn: Long) {
+        eliminarTodos()
+        insertarTodos(robots)
+        guardarSync(SyncStateEntity(lastSuccessAt = sincronizadoEn))
+    }
 }
 
-@Database(entities = [RobotEntity::class], version = 1, exportSchema = false)
+/** Una sola fila: instante de la última consulta HTTP exitosa (aunque la lista fuera vacía). */
+@Entity(tableName = "sync_state")
+data class SyncStateEntity(
+    @PrimaryKey val id: Int = 0,
+    val lastSuccessAt: Long
+)
+
+// Versión 1: la app base nunca abrió esta base, así que este es el primer esquema real.
+@Database(entities = [RobotEntity::class, SyncStateEntity::class], version = 1, exportSchema = false)
 abstract class RobotDatabase : RoomDatabase() {
     abstract fun robotDao(): RobotDao
 
